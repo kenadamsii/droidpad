@@ -66,7 +66,9 @@ class ArSessionView(
             var installed = false
             var error: String? = null
             try {
-                val check = ArCoreApk.getInstance().requestInstall(context, true)
+                val activity = context as? android.app.Activity
+                    ?: throw IllegalStateException("AR session requires an Activity context")
+                val check = ArCoreApk.getInstance().requestInstall(activity, true)
                 installed = check == ArCoreApk.InstallStatus.INSTALLED
                 if (!installed) {
                     error = if (check == ArCoreApk.InstallStatus.INSTALL_REQUESTED) {
@@ -141,12 +143,20 @@ class ArSessionView(
         }
     }
 
+    /** Removes a single anchor and its tracked point. */
+    fun removeAnchor(anchor: com.google.ar.core.Anchor) {
+        synchronized(anchors) { anchors.remove(anchor) }
+        synchronized(trackedPoints) { trackedPoints.removeAll { it.anchor === anchor } }
+        try { anchor.detach() } catch (_: Exception) {}
+    }
+
     /** Removes the most recently added anchor (Undo). Returns true if one was removed.
      *  Call from the GL thread or with the session paused. */
     fun removeLastAnchor(): Boolean {
-        val last: Anchor? = synchronized(anchors) {
-            if (anchors.isEmpty()) null else anchors.removeAt(anchors.size - 1)
-        } ?: return false
+        val last: Anchor = synchronized(anchors) {
+            if (anchors.isEmpty()) return false
+            anchors.removeAt(anchors.size - 1)
+        }
         synchronized(trackedPoints) {
             trackedPoints.removeAll { it.anchor === last }
         }
@@ -228,7 +238,7 @@ class ArSessionView(
     }
 
     private fun resolveTap(frame: Frame, x: Float, y: Float) {
-        val results: MutableList<HitResult> = try {
+        val results: List<HitResult> = try {
             frame.hitTest(x, y)
         } catch (e: Exception) {
             Log.e(TAG, "hitTest failed", e)

@@ -86,12 +86,13 @@ class MeasureOverlayView @JvmOverloads constructor(
             canvas.drawText(line.label, mx, my - 24f, labelPaint)
         }
 
-        // Live dashed line from first pending point to latest camera position.
+        // Live dashed line from first pending point toward the aim hint.
         val first = state.pendingPoints.firstOrNull()
-        if (first != null && state.livePoint != null) {
+        val live = state.livePoint
+        if (first != null && live != null) {
             linePath.reset()
             linePath.moveTo(first[0], first[1])
-            linePath.lineTo(state.livePoint[0], state.livePoint[1])
+            linePath.lineTo(live[0], live[1])
             canvas.drawPath(linePath, livePaint)
         }
 
