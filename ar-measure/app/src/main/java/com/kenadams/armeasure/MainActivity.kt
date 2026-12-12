@@ -4,12 +4,13 @@ import android.Manifest
 import android.app.AlertDialog
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.util.Log
 import android.view.MotionEvent
 import android.widget.Button
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import java.text.DateFormat
 import java.util.Date
@@ -44,16 +45,56 @@ class MainActivity : AppCompatActivity(), HitListener {
     private var lastMeasurement: Measurement? = null
     private var permissionDenied = false
 
+    private val cameraPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            if (granted) {
+                permissionDenied = false
+                startAr()
+            } else {
+                permissionDenied = true
+                statusText.setText(R.string.status_need_permission)
+            }
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Catch-and-report any startup crash so it shows on screen instead of
+        // flashing closed. Also logged to logcat as ARMeasure/CRASH.
+        val defaultHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            Log.e(TAG, "Uncaught exception", throwable)
+            try {
+                runOnUiThread {
+                    statusText.text =
+                        "CRASH: ${throwable.javaClass.simpleName}: ${throwable.message ?: "(no message)"}\n"
+                            .plus(throwable.stackTrace.take(6).joinToString("\n") {
+                                "at ${it.className}.${it.methodName}(${it.fileName?.substringAfterLast('/') ?: "?"}:${it.lineNumber})"
+                            })
+                }
+                Thread.sleep(12000)
+            } catch (_: Throwable) {}
+            defaultHandler?.uncaughtException(thread, throwable)
+        }
+
         setContentView(R.layout.activity_main)
 
         store = MeasurementStore(this)
-        arView = findViewById(R.id.ar_surface)
-        overlay = findViewById(R.id.overlay)
         statusText = findViewById(R.id.status_text)
         readoutText = findViewById(R.id.readout_text)
         unitsButton = findViewById(R.id.btn_units)
+        overlay = findViewById(R.id.overlay)
+
+        // Build the AR surface programmatically: its constructor needs the hit
+        // listener and app state, so it cannot be inflated from XML.
+        val surfaceContainer = findViewById<android.widget.FrameLayout>(R.id.ar_surface)
+        arView = ArSessionView(this, this, appState)
+        surfaceContainer.addView(
+            arView,
+            android.widget.FrameLayout.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
 
         // GL surface taps feed the hit-test pipeline.
         arView.setOnTouchListener { _, event ->
@@ -78,9 +119,7 @@ class MainActivity : AppCompatActivity(), HitListener {
         if (hasCameraPermission()) {
             startAr()
         } else {
-            ActivityCompat.requestPermissions(
-                this, arrayOf(Manifest.permission.CAMERA), REQUEST_CAMERA
-            )
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
         }
     }
 
@@ -95,21 +134,6 @@ class MainActivity : AppCompatActivity(), HitListener {
                 statusText.setText(R.string.status_ready)
             }
             // Failure messages arrive via onSessionError.
-        }
-    }
-
-    override fun onRequestPermissionsResult(
-        requestCode: Int, permissions: Array<out String>, grantResults: IntArray
-    ) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == REQUEST_CAMERA) {
-            if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-                permissionDenied = false
-                startAr()
-            } else {
-                permissionDenied = true
-                statusText.setText(R.string.status_need_permission)
-            }
         }
     }
 
@@ -359,6 +383,6 @@ class MainActivity : AppCompatActivity(), HitListener {
     }
 
     companion object {
-        private const val REQUEST_CAMERA = 101
+        private const val TAG = "ARMeasure"
     }
 }
