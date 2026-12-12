@@ -24,4 +24,8 @@
     <string name="err_session">Could not start AR session: %1$s</string>
     <string name="err_camera">Camera not available. Try restarting the app.</string>
     <string name="err_no_floor">No floor detected below that point — aim at the floor and try again</string>
+    <string name="btn_add_point">Add point</string>
+    <string name="status_aim">Aim the center pointer at a surface, then tap “Add point” (or tap the screen)</string>
+    <string name="perm_request">Grant camera permission</string>
+    <string name="status_tracking_failed">Tracking lost (%1$s) — move your phone slowly</string>
 </resources>
