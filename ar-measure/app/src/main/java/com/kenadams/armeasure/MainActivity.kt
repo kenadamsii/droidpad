@@ -116,11 +116,14 @@ class MainActivity : AppCompatActivity(), HitListener {
         setMode(Mode.DISTANCE)
         refreshOverlay()
 
-        if (hasCameraPermission()) {
-            startAr()
-        } else {
-            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-        }
+        // Give the GL surface time to attach and initialize before starting AR.
+        surfaceContainer.postDelayed({
+            if (hasCameraPermission()) {
+                startAr()
+            } else {
+                cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+            }
+        }, 500)
     }
 
     private fun hasCameraPermission(): Boolean =
