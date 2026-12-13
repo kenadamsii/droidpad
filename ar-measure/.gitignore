@@ -3,3 +3,8 @@ build/
 app/build/
 local.properties
 keystore/
+.gradle-old-root/
+build-old-root/
+app/build-old-root/
+.kotlin/
+*.log
