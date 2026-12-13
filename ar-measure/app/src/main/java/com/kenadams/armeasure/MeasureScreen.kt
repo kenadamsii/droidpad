@@ -257,9 +257,12 @@ fun MeasureScreen(
         )
 
         // --- Status bar (top) ---
+        // innerPadding keeps the banner clear of the status bar and the
+        // punch-hole camera cutout (edge-to-edge display).
         Column(
             modifier = Modifier
                 .align(Alignment.TopCenter)
+                .padding(innerPadding)
                 .padding(12.dp)
                 .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
                 .padding(horizontal = 14.dp, vertical = 8.dp),
@@ -337,8 +340,8 @@ fun MeasureScreen(
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { ::undo }) { Text(stringResource(R.string.btn_undo)) }
-                Button(onClick = { ::clearAll }) { Text(stringResource(R.string.btn_clear)) }
+                Button(onClick = { undo() }) { Text(stringResource(R.string.btn_undo)) }
+                Button(onClick = { clearAll() }) { Text(stringResource(R.string.btn_clear)) }
                 Button(onClick = { showHistory = true }) { Text(stringResource(R.string.btn_history)) }
             }
             Button(
