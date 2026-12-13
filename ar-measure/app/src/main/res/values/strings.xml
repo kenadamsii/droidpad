@@ -28,4 +28,15 @@
     <string name="status_aim">Aim the center pointer at a surface, then tap “Add point” (or tap the screen)</string>
     <string name="perm_request">Grant camera permission</string>
     <string name="status_tracking_failed">Tracking lost (%1$s) — move your phone slowly</string>
+    <string name="mode_room">Room</string>
+    <string name="mode_object">Object</string>
+    <string name="status_room_hint">Tap floor corners in order around the room</string>
+    <string name="status_room_done">Corners placed — tap Room done to finish</string>
+    <string name="status_room_need_three">Tap at least 3 floor corners first</string>
+    <string name="status_object_hint">Point the center marker at the object, then tap Measure object</string>
+    <string name="btn_room_done">Room done</string>
+    <string name="btn_measure_object">Measure object</string>
+    <string name="err_depth_nodata">No depth data yet — wait for tracking, then try again</string>
+    <string name="err_depth_unavailable">Depth frame unreadable — try again</string>
+    <string name="err_object_unresolved">Object not resolved — point the center at the object and retry</string>
 </resources>

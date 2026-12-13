@@ -6,8 +6,17 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.LinkedList
 
-/** One saved measurement record. */
-data class HistoryItem(val timestamp: Long, val type: String, val valueMeters: Double)
+/**
+ * One saved measurement record. [detail] carries a composite readout
+ * (e.g. room "W x L - area - perimeter" or object "W x H x T") when the
+ * single [valueMeters] number is not the whole story.
+ */
+data class HistoryItem(
+    val timestamp: Long,
+    val type: String,
+    val valueMeters: Double,
+    val detail: String? = null,
+)
 
 /**
  * Persists completed measurements to SharedPreferences as a JSON array.
@@ -19,14 +28,18 @@ class MeasurementStore(context: Context) {
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     fun save(type: String, valueMeters: Double, timestamp: Long) {
+        save(type, valueMeters, timestamp, null)
+    }
+
+    fun save(type: String, valueMeters: Double, timestamp: Long, detail: String?) {
         try {
             val arr = loadArray()
-            arr.put(
-                JSONObject()
-                    .put("t", timestamp)
-                    .put("ty", type)
-                    .put("v", valueMeters)
-            )
+            val obj = JSONObject()
+                .put("t", timestamp)
+                .put("ty", type)
+                .put("v", valueMeters)
+            if (detail != null) obj.put("d", detail)
+            arr.put(obj)
             while (arr.length() > MAX_ITEMS) {
                 arr.remove(0)
             }
@@ -46,7 +59,8 @@ class MeasurementStore(context: Context) {
                     HistoryItem(
                         timestamp = o.optLong("t"),
                         type = o.optString("ty"),
-                        valueMeters = o.optDouble("v")
+                        valueMeters = o.optDouble("v"),
+                        detail = if (o.has("d")) o.optString("d") else null
                     )
                 )
             }

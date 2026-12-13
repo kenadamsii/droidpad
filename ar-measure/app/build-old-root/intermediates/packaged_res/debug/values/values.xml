@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">AR Measure</string>
+    <string name="btn_clear">Clear</string>
+    <string name="btn_history">History</string>
+    <string name="btn_undo">Undo</string>
+    <string name="err_arcore_missing">Install “Google Play Services for AR” from the Play Store</string>
+    <string name="err_camera">Camera not available. Try restarting the app.</string>
+    <string name="err_no_ar">This device does not support AR (ARCore)</string>
+    <string name="err_no_floor">No floor detected below that point — aim at the floor and try again</string>
+    <string name="err_session">Could not start AR session: %1$s</string>
+    <string name="history_clear">Clear all</string>
+    <string name="history_close">Close</string>
+    <string name="history_empty">No saved measurements yet</string>
+    <string name="mode_distance">Distance</string>
+    <string name="mode_height">Height</string>
+    <string name="status_distance_hint">Tap two points to measure distance</string>
+    <string name="status_height_hint">Tap the top, then the base of the object</string>
+    <string name="status_need_permission">Camera permission is required for AR measurement</string>
+    <string name="status_pick_second">Now tap the second point</string>
+    <string name="status_ready">AR ready — tap to place a point</string>
+    <string name="status_saved">Saved ✓ — tap to measure again</string>
+    <string name="status_starting">Starting AR…</string>
+    <string name="status_tracking_lost">Tracking lost — move your phone slowly</string>
+    <string name="units_ft">ft</string>
+    <string name="units_m">m</string>
+</resources>

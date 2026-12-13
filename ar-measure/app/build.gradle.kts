@@ -12,13 +12,25 @@ android {
         applicationId = "com.kenadams.armeasure"
         minSdk = 24
         targetSdk = 34
-        versionCode = 2
-        versionName = "0.2"
+        versionCode = 3
+        versionName = "0.3"
+    }
+
+    // Pinned debug keystore so every docker build signs identically and
+    // debug APKs install over each other in place (no uninstall per build).
+    signingConfigs {
+        create("armeasureDebug") {
+            storeFile = rootProject.file("keystore/debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
     }
 
     buildTypes {
         debug {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("armeasureDebug")
         }
         release {
             isMinifyEnabled = false

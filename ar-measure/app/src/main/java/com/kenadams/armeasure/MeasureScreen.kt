@@ -48,8 +48,11 @@ import io.github.sceneview.rememberModelLoader
 import io.github.sceneview.rememberNodes
 import io.github.sceneview.rememberOnGestureListener
 import io.github.sceneview.rememberView
+import java.nio.ByteOrder
 import java.text.DateFormat
 import java.util.Date
+import kotlin.math.abs
+import kotlin.math.max
 
 private const val TAG = "ARMeasure"
 
@@ -93,12 +96,24 @@ fun MeasureScreen(
     var trackingFailure by remember { mutableStateOf<TrackingFailureReason?>(null) }
     var sessionError by remember { mutableStateOf<String?>(null) }
     var showHistory by remember { mutableStateOf(false) }
+    // Room mode: floor corners tapped in order (+ segment lines between them).
+    var roomCorners by remember { mutableStateOf(listOf<AnchorNode>()) }
+    var roomSegments by remember { mutableStateOf(listOf<AnchorNode>()) }
+    // Object mode: composite readout text (e.g. "1.24 × 0.85 × 0.42 m").
+    var customReadout by remember { mutableStateOf<String?>(null) }
 
-    fun hintFor(m: Mode): Int =
-        if (m == Mode.DISTANCE) R.string.status_distance_hint else R.string.status_height_hint
+    fun hintFor(m: Mode): Int = when (m) {
+        Mode.DISTANCE -> R.string.status_distance_hint
+        Mode.HEIGHT -> R.string.status_height_hint
+        Mode.ROOM -> R.string.status_room_hint
+        Mode.OBJECT -> R.string.status_object_hint
+    }
+
+    fun unitLabel(): String = if (imperial) "ft" else "m"
 
     /** Drops a marker at [anchor]; second marker completes the measurement. */
     fun addPointAt(anchor: Anchor) {
+        customReadout = null
         val session = arSceneView?.session ?: return
         val marker = ArNodes.createMarkerPointNode(engine, materialLoader, anchor)
         childNodes += marker
@@ -112,6 +127,7 @@ fun MeasureScreen(
             val value = when (mode) {
                 Mode.DISTANCE -> ArNodes.distanceMeters(a, b)
                 Mode.HEIGHT -> kotlin.math.abs((a.y - b.y).toDouble())
+                else -> ArNodes.distanceMeters(a, b)
             }
             val tooSmall = if (mode == Mode.DISTANCE) value < 0.005 else value < 0.02
             if (tooSmall) {
@@ -131,7 +147,201 @@ fun MeasureScreen(
         }
     }
 
+    /** Room mode: taps add floor corners; segments connect them in order. */
+    fun addRoomCorner(anchor: Anchor) {
+        val session = arSceneView?.session ?: return
+        val marker = ArNodes.createMarkerPointNode(engine, materialLoader, anchor)
+        childNodes += marker
+        val corners = roomCorners
+        corners.lastOrNull()?.let { prev ->
+            val seg = ArNodes.createMeasureLine(engine, materialLoader, session, prev, marker)
+            childNodes += seg
+            roomSegments = roomSegments + seg
+        }
+        roomCorners = corners + marker
+        statusRes =
+            if (roomCorners.size >= 3) R.string.status_room_done else R.string.status_room_hint
+    }
+
+    /** Room mode: finish — compute floor dimensions/area/perimeter and save. */
+    fun finishRoom() {
+        val corners = roomCorners
+        if (corners.size < 3) {
+            statusRes = R.string.status_room_need_three
+            return
+        }
+        val pts = corners.map {
+            val p = it.worldPosition
+            floatArrayOf(p.x, p.y, p.z)
+        }
+        val result = Geometry.roomDims(pts)
+        val u = unitLabel()
+        val dims = "${Units.num(result.width, imperial)} × ${Units.num(result.length, imperial)} $u"
+        customReadout = dims
+        lastValue = null
+        statusRes = R.string.status_saved
+        store.save(
+            Mode.ROOM.name,
+            result.area,
+            System.currentTimeMillis(),
+            "$dims · ${Units.formatArea(result.area, imperial)} · perim ${Units.num(result.perimeter, imperial)} $u",
+        )
+    }
+
+    /**
+     * Object mode (depth API): region-grow the 16-bit depth image around the
+     * screen-center hit and report the object's extent as a camera-space
+     * bounding box — width × height × front-to-back thickness.
+     */
+    fun measureObject() {
+        val f = frame
+        if (f == null) {
+            statusRes = R.string.err_depth_nodata
+            return
+        }
+        val depthImg = try {
+            f.acquireDepthImage16Bits()
+        } catch (e: Exception) {
+            Log.w(TAG, "Depth image not available", e)
+            null
+        }
+        if (depthImg == null) {
+            statusRes = R.string.err_depth_nodata
+            return
+        }
+        try {
+            val intr = f.camera.getImageIntrinsics()
+            val focal = intr.focalLength
+            val principal = intr.principalPoint
+            val imgDims = intr.imageDimensions
+            val dw = depthImg.width
+            val dh = depthImg.height
+            val plane = depthImg.planes[0]
+            val rowStride = plane.rowStride
+            val buf = plane.buffer
+
+            // 16-bit depth in mm. Endianness is hedged by checking that the
+            // seed depth is plausible; if not, re-read with the other order.
+            fun readAll(littleEndian: Boolean): IntArray {
+                val out = IntArray(dw * dh)
+                val ordered = buf.order(
+                    if (littleEndian) ByteOrder.LITTLE_ENDIAN else ByteOrder.BIG_ENDIAN
+                )
+                var pos = 0
+                for (y in 0 until dh) {
+                    for (x in 0 until dw) {
+                        out[y * dw + x] = ordered.getShort(pos).toInt() and 0xFFFF
+                        pos += 2
+                    }
+                    pos += rowStride - dw * 2
+                }
+                return out
+            }
+            val seedIdx = (dh / 2) * dw + (dw / 2)
+            fun plausible(mm: Int) = mm in 200..15000
+            var depths = readAll(true)
+            if (!plausible(depths[seedIdx])) {
+                depths = readAll(false)
+                if (!plausible(depths[seedIdx])) {
+                    statusRes = R.string.err_depth_unavailable
+                    return
+                }
+            }
+
+            // Region-grow around the seed (8-neighbourhood, depth tolerance),
+            // capped so a bleed into the background can't run away.
+            val seedMM = depths[seedIdx]
+            val tol = max(60, (0.25 * seedMM).toInt())
+            val region = BooleanArray(dw * dh)
+            val queue = ArrayDeque<Int>()
+            region[seedIdx] = true
+            queue.add(seedIdx)
+            val maxPixels = (dw * dh * 0.35).toInt()
+            var count = 0
+            while (queue.isNotEmpty() && count < maxPixels) {
+                val idx = queue.removeFirst()
+                count++
+                val x = idx % dw
+                val y = idx / dw
+                val d = depths[idx]
+                for (ny in (y - 1)..(y + 1)) {
+                    if (ny < 0 || ny >= dh) continue
+                    for (nx in (x - 1)..(x + 1)) {
+                        if (nx < 0 || nx >= dw) continue
+                        val nIdx = ny * dw + nx
+                        if (region[nIdx]) continue
+                        val nd = depths[nIdx]
+                        if (nd in 1..65000 && abs(nd - d) <= tol) {
+                            region[nIdx] = true
+                            queue.add(nIdx)
+                        }
+                    }
+                }
+            }
+
+            // Unproject region pixels with the pinhole model (camera-image
+            // intrinsics scaled to depth-image pixels) and take the
+            // camera-space bounding box.
+            val sx = dw.toDouble() / imgDims[0]
+            val sy = dh.toDouble() / imgDims[1]
+            val fxD = focal[0] * sx
+            val fyD = focal[1] * sy
+            val cxD = principal[0] * sx
+            val cyD = principal[1] * sy
+            var minX = Double.MAX_VALUE
+            var maxX = -Double.MAX_VALUE
+            var minY = Double.MAX_VALUE
+            var maxY = -Double.MAX_VALUE
+            var minZ = Double.MAX_VALUE
+            var maxZ = -Double.MAX_VALUE
+            for (idx in region.indices) {
+                if (!region[idx]) continue
+                val d = depths[idx] / 1000.0
+                val px = (idx % dw - cxD) * d / fxD
+                val py = (idx / dw - cyD) * d / fyD
+                if (px < minX) minX = px
+                if (px > maxX) maxX = px
+                if (py < minY) minY = py
+                if (py > maxY) maxY = py
+                if (d < minZ) minZ = d
+                if (d > maxZ) maxZ = d
+            }
+            val w = maxX - minX
+            val h = maxY - minY
+            val thickness = maxZ - minZ
+            if (count < 30 || w < 0.02 || h < 0.02) {
+                statusRes = R.string.err_object_unresolved
+                return
+            }
+            val u = unitLabel()
+            val dims =
+                "${Units.num(w, imperial)} × ${Units.num(h, imperial)} × ${Units.num(thickness, imperial)} $u"
+            customReadout = dims
+            lastValue = null
+            statusRes = R.string.status_saved
+            store.save(Mode.OBJECT.name, w, System.currentTimeMillis(), dims)
+        } finally {
+            depthImg.close()
+        }
+    }
+
     fun undo() {
+        if (mode == Mode.ROOM && roomCorners.isNotEmpty()) {
+            // Remove the last corner and the segment leading into it.
+            val toRemove = mutableListOf<AnchorNode>()
+            val segs = roomSegments
+            if (segs.isNotEmpty()) {
+                toRemove += segs.last()
+                roomSegments = segs.dropLast(1)
+            }
+            toRemove += roomCorners.last()
+            roomCorners = roomCorners.dropLast(1)
+            childNodes.removeAll(toRemove)
+            customReadout = null
+            statusRes =
+                if (roomCorners.size >= 3) R.string.status_room_done else R.string.status_room_hint
+            return
+        }
         val idx = childNodes.indexOfLast { it.name == ArNodes.MARKER || it.name == ArNodes.LINE }
         if (idx >= 0) childNodes.removeAt(idx)
         lastMarker = childNodes.findLast { it.name == ArNodes.MARKER } as? AnchorNode
@@ -150,6 +360,9 @@ fun MeasureScreen(
         pointerLine = null
         liveDistance = 0f
         lastValue = null
+        roomCorners = emptyList()
+        roomSegments = emptyList()
+        customReadout = null
         statusRes = hintFor(mode)
     }
 
@@ -179,7 +392,8 @@ fun MeasureScreen(
                 config.updateMode = Config.UpdateMode.LATEST_CAMERA_IMAGE
                 config.planeFindingMode = Config.PlaneFindingMode.HORIZONTAL
                 // Disable unused features for faster processing.
-                config.depthMode = Config.DepthMode.DISABLED
+                // Depth sensing powers Object mode (Galaxy S26 Ultra: Depth API OK).
+                config.depthMode = Config.DepthMode.AUTOMATIC
                 config.cloudAnchorMode = Config.CloudAnchorMode.DISABLED
                 config.instantPlacementMode = Config.InstantPlacementMode.DISABLED
                 config.lightEstimationMode = Config.LightEstimationMode.DISABLED
@@ -198,7 +412,14 @@ fun MeasureScreen(
                         }
                         hits.firstOrNull { it.isValid(depthPoint = true, point = true) }
                             ?.createAnchorOrNull()
-                            ?.let { addPointAt(it) }
+                            ?.let { anchor ->
+                                when (mode) {
+                                    Mode.ROOM -> addRoomCorner(anchor)
+                                    // Object mode taps do nothing; use the button.
+                                    Mode.OBJECT -> Unit
+                                    else -> addPointAt(anchor)
+                                }
+                            }
                     }
                 },
             ),
@@ -284,10 +505,14 @@ fun MeasureScreen(
         }
 
         // --- Live / last measurement readout (center) ---
-        val readout = lastValue ?: liveDistance.toDouble().takeIf { liveDistance > 0f }
+        val readout = customReadout
+            ?: lastValue?.let { Units.format(it, imperial) }
+            ?: liveDistance.toDouble()
+                .takeIf { liveDistance > 0f }
+                ?.let { Units.format(it, imperial) }
         if (readout != null) {
             Text(
-                text = Units.format(readout, imperial),
+                text = readout,
                 fontSize = 44.sp,
                 color = Color.White,
                 modifier = Modifier
@@ -335,24 +560,54 @@ fun MeasureScreen(
                             MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
                     ),
                 ) { Text(stringResource(R.string.mode_height)) }
+                Button(
+                    onClick = { setMode(Mode.ROOM) },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (mode == Mode.ROOM)
+                            MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                    ),
+                ) { Text(stringResource(R.string.mode_room)) }
+                Button(
+                    onClick = { setMode(Mode.OBJECT) },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (mode == Mode.OBJECT)
+                            MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                    ),
+                ) { Text(stringResource(R.string.mode_object)) }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = { imperial = !imperial }) {
                     Text(stringResource(if (imperial) R.string.units_ft else R.string.units_m))
                 }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = { undo() }) { Text(stringResource(R.string.btn_undo)) }
                 Button(onClick = { clearAll() }) { Text(stringResource(R.string.btn_clear)) }
                 Button(onClick = { showHistory = true }) { Text(stringResource(R.string.btn_history)) }
             }
             Button(
                 onClick = {
-                    // Add at the center pointer (Add-button path, same as reference).
-                    val anchor = pointerNode?.anchor
-                    if (anchor != null) addPointAt(anchor)
+                    when (mode) {
+                        Mode.ROOM -> finishRoom()
+                        Mode.OBJECT -> measureObject()
+                        else -> {
+                            // Add at the center pointer (Add-button path, same as reference).
+                            val anchor = pointerNode?.anchor
+                            if (anchor != null) addPointAt(anchor)
+                        }
+                    }
                 },
+                enabled = mode != Mode.ROOM || roomCorners.size >= 3,
                 modifier = Modifier.padding(top = 4.dp),
             ) {
-                Text(stringResource(R.string.btn_add_point), fontSize = 18.sp)
+                Text(
+                    text = stringResource(
+                        when (mode) {
+                            Mode.ROOM -> R.string.btn_room_done
+                            Mode.OBJECT -> R.string.btn_measure_object
+                            else -> R.string.btn_add_point
+                        }
+                    ),
+                    fontSize = 18.sp,
+                )
             }
         }
 
@@ -369,10 +624,16 @@ fun MeasureScreen(
                             Text(stringResource(R.string.history_empty))
                         } else {
                             items.asReversed().forEach { item ->
-                                val type =
-                                    if (item.type == Mode.HEIGHT.name) "Height" else "Distance"
+                                val type = when (item.type) {
+                                    Mode.HEIGHT.name -> "Height"
+                                    Mode.ROOM.name -> "Room"
+                                    Mode.OBJECT.name -> "Object"
+                                    else -> "Distance"
+                                }
+                                val valueText =
+                                    item.detail ?: Units.format(item.valueMeters, imperial)
                                 Text(
-                                    "$type  ${Units.format(item.valueMeters, imperial)}\n" +
+                                    "$type  $valueText\n" +
                                         df.format(Date(item.timestamp))
                                 )
                             }

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Sampled from Ken's AR Measure icon artwork (navy field). -->
+    <color name="ic_launcher_background">#21324E</color>
+</resources>
